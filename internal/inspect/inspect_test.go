@@ -33,6 +33,8 @@ func TestInspectTagStanzas(t *testing.T) {
 		stanzaType string
 		want       string
 	}{
+		{stanzaType: "p256tagv2", want: "no"},
+		{stanzaType: "mlkem768p256tagv2", want: "yes"},
 		{stanzaType: "p256tag", want: "no"},
 		{stanzaType: "mlkem768p256tag", want: "yes"},
 	}
@@ -62,11 +64,26 @@ func TestInspectPostquantum(t *testing.T) {
 		{"postquantum", []string{"mlkem768x25519"}, "yes"},
 		{"classical", []string{"X25519"}, "no"},
 		{"both", []string{"mlkem768x25519", "X25519"}, "no"},
-		{"unrecognized", []string{"tpm-ecc"}, "unknown"},
-		{"postquantum and unrecognized", []string{"mlkem768x25519", "tpm-ecc"}, "unknown"},
-		{"unrecognized and postquantum", []string{"tpm-ecc", "mlkem768x25519"}, "unknown"},
-		{"classical and unrecognized", []string{"X25519", "tpm-ecc"}, "no"},
-		{"unrecognized and classical", []string{"tpm-ecc", "X25519"}, "no"},
+		{"unrecognized", []string{"example"}, "unknown"},
+		{"postquantum and unrecognized", []string{"mlkem768x25519", "example"}, "unknown"},
+		{"unrecognized and postquantum", []string{"example", "mlkem768x25519"}, "unknown"},
+		{"classical and unrecognized", []string{"X25519", "example"}, "no"},
+		{"unrecognized and classical", []string{"example", "X25519"}, "no"},
+		{"postquantum and grease", []string{"mlkem768x25519", "R7)a-grease"}, "yes"},
+		{"grease and postquantum", []string{"-grease", "mlkem768x25519"}, "yes"},
+		{"classical and grease", []string{"X25519", "R7)a-grease"}, "no"},
+		{"unrecognized and grease", []string{"example", "R7)a-grease"}, "unknown"},
+		{"age-plugin-tpm", []string{"tpm-ecc"}, "no"},
+		{"tlock", []string{"tlock"}, "no"},
+		{"age-plugin-ledger", []string{"ledger-k256"}, "no"},
+		{"age-plugin-gpg", []string{"gpg-v1"}, "no"},
+		{"age-plugin-resign", []string{"resign-pkesk-v1"}, "no"},
+		{"fido2prf", []string{"age-encryption.org/fido2prf"}, "yes"},
+		{"age-plugin-fido", []string{"fido"}, "yes"},
+		{"age-plugin-sntrup761x25519", []string{"sntrup761x25519"}, "yes"},
+		// fido2-hmac stanzas wrap to X25519, ML-KEM-768 + X25519, or a
+		// symmetric key, depending on how the recipient was generated.
+		{"age-plugin-fido2-hmac", []string{"fido2-hmac"}, "unknown"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

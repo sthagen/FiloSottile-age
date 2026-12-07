@@ -23,9 +23,20 @@ import (
 	"filippo.io/age/internal/format"
 )
 
+// publicKey is a post-quantum recipient, which starts with "age1pq1" and is
+// nearly two thousand characters long.
+var publicKey string
+
+func init() {
+	identity, err := age.GenerateHybridIdentity()
+	if err != nil {
+		log.Fatalf("Failed to generate key pair: %v", err)
+	}
+	publicKey = identity.Recipient().String()
+}
+
 func ExampleNewWriter() {
-	publicKey := "age1cy0su9fwf3gf9mw868g5yut09p6nytfmmnktexz2ya5uqg9vl9sss4euqm"
-	recipient, err := age.ParseX25519Recipient(publicKey)
+	recipient, err := age.ParseHybridRecipient(publicKey)
 	if err != nil {
 		log.Fatalf("Failed to parse public key %q: %v", publicKey, err)
 	}
@@ -114,6 +125,39 @@ func TestWriterLifecycle(t *testing.T) {
 			t.Errorf("Write after Close = %d, %v", n, err)
 		}
 	})
+}
+
+type endless byte
+
+func (e endless) Read(p []byte) (int, error) {
+	for i := range p {
+		p[i] = byte(e)
+	}
+	return len(p), nil
+}
+
+type countingReader struct {
+	r io.Reader
+	n int
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += n
+	return n, err
+}
+
+func TestLongLine(t *testing.T) {
+	for _, prefix := range []string{"", armor.Header + "\n"} {
+		cr := &countingReader{r: io.MultiReader(strings.NewReader(prefix),
+			io.LimitReader(endless('A'), 64<<20))}
+		if _, err := io.ReadAll(armor.NewReader(cr)); err == nil {
+			t.Errorf("prefix %q: expected error", prefix)
+		}
+		if cr.n > 1<<20 {
+			t.Errorf("prefix %q: read %d bytes before failing", prefix, cr.n)
+		}
+	}
 }
 
 func testArmor(t *testing.T, size int) {

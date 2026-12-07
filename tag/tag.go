@@ -40,6 +40,10 @@ var _ age.Recipient = &Recipient{}
 
 // ParseRecipient returns a new [Recipient] from a Bech32 public key
 // encoding with the "age1tag1" or "age1tagpq1" prefix.
+//
+// Deprecated: ParseRecipient accepts P-256 recipients, which are not
+// post-quantum. Use [ParseHybridRecipient].
+// See https://age-encryption.org/pq-warning for more details.
 func ParseRecipient(s string) (*Recipient, error) {
 	t, k, err := plugin.ParseRecipient(s)
 	if err != nil {
@@ -63,10 +67,26 @@ func ParseRecipient(s string) (*Recipient, error) {
 	}
 }
 
+// ParseHybridRecipient returns a new hybrid [Recipient] from a Bech32
+// public key encoding with the "age1tagpq1" prefix.
+func ParseHybridRecipient(s string) (*Recipient, error) {
+	r, err := ParseRecipient(s)
+	if err != nil {
+		return nil, err
+	}
+	if !r.Hybrid() {
+		return nil, fmt.Errorf("recipient %q is not post-quantum", s)
+	}
+	return r, nil
+}
+
 const compressedPointSize = 1 + 32
 const uncompressedPointSize = 1 + 32 + 32
 
 // NewClassicRecipient returns a new P-256 [Recipient] from a raw public key.
+//
+// Deprecated: P-256 keys are not post-quantum. Use [NewHybridRecipient].
+// See https://age-encryption.org/pq-warning for more details.
 func NewClassicRecipient(publicKey []byte) (*Recipient, error) {
 	if len(publicKey) != compressedPointSize {
 		return nil, fmt.Errorf("invalid tag recipient public key size %d", len(publicKey))
@@ -102,24 +122,47 @@ func (r *Recipient) Wrap(fileKey []byte) ([]*age.Stanza, error) {
 	return s, err
 }
 
-// Tag computes the 4-byte tag for the given ciphertext enc.
+// TagV2 computes the 4-byte tag of a p256tagv2 or mlkem768p256tagv2 stanza with
+// the given encapsulated key enc.
 //
 // This is a low-level method exposed for use by plugins that implement
 // identities compatible with tagged recipients.
+func (r *Recipient) TagV2(enc []byte) ([]byte, error) {
+	label := "age-encryption.org/p256tagv2"
+	if r.Hybrid() {
+		label = "age-encryption.org/mlkem768p256tagv2"
+	}
+	rh := sha256.Sum256(r.Bytes())
+	return r.tag(label, enc, rh[:])
+}
+
+// Tag computes the 4-byte tag of a legacy p256tag or mlkem768p256tag stanza
+// with the given encapsulated key enc.
+//
+// Legacy tags are derived from a truncated hash of the recipient, which allows
+// linking files encrypted to the same recipient. Identities should only use Tag
+// to decrypt existing files, alongside [Recipient.TagV2].
 func (r *Recipient) Tag(enc []byte) ([]byte, error) {
 	label, tagRecipient := "age-encryption.org/p256tag", r.Bytes()
 	if r.Hybrid() {
 		label = "age-encryption.org/mlkem768p256tag"
-		// In hybrid mode, the tag is computed over just the P-256 part.
+		// The legacy hybrid tag is computed over just the P-256 part.
 		tagRecipient = tagRecipient[mlkem.EncapsulationKeySize768:]
-		if len(enc) != mlkem.CiphertextSize768+uncompressedPointSize {
-			return nil, fmt.Errorf("invalid ciphertext size")
-		}
-	} else if len(enc) != uncompressedPointSize {
-		return nil, fmt.Errorf("invalid ciphertext size")
 	}
 	rh := sha256.Sum256(tagRecipient)
-	tag, err := hkdf.Extract(sha256.New, append(slices.Clip(enc), rh[:4]...), []byte(label))
+	return r.tag(label, enc, rh[:4])
+}
+
+func (r *Recipient) tag(label string, enc, recipientHash []byte) ([]byte, error) {
+	encSize := uncompressedPointSize
+	if r.Hybrid() {
+		encSize += mlkem.CiphertextSize768
+	}
+	if len(enc) != encSize {
+		return nil, fmt.Errorf("invalid ciphertext size")
+	}
+	ikm := append(slices.Clip(enc), recipientHash...)
+	tag, err := hkdf.Extract(sha256.New, ikm, []byte(label))
 	if err != nil {
 		return nil, fmt.Errorf("failed to compute tag: %v", err)
 	}
@@ -134,9 +177,9 @@ func (r *Recipient) Tag(enc []byte) ([]byte, error) {
 // To unsafely bypass this restriction, wrap Recipient in an [age.Recipient]
 // type that doesn't expose WrapWithLabels.
 func (r *Recipient) WrapWithLabels(fileKey []byte) ([]*age.Stanza, []string, error) {
-	label, arg := "age-encryption.org/p256tag", "p256tag"
+	label, arg := "age-encryption.org/p256tagv2", "p256tagv2"
 	if r.Hybrid() {
-		label, arg = "age-encryption.org/mlkem768p256tag", "mlkem768p256tag"
+		label, arg = "age-encryption.org/mlkem768p256tagv2", "mlkem768p256tagv2"
 	}
 
 	enc, s, err := hpke.NewSender(r.pk, hpke.HKDFSHA256(), hpke.ChaCha20Poly1305(), []byte(label))
@@ -148,7 +191,7 @@ func (r *Recipient) WrapWithLabels(fileKey []byte) ([]*age.Stanza, []string, err
 		return nil, nil, fmt.Errorf("failed to encrypt file key: %v", err)
 	}
 
-	tag, err := r.Tag(enc)
+	tag, err := r.TagV2(enc)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to compute tag: %v", err)
 	}

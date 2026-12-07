@@ -24,6 +24,7 @@ import (
 	"filippo.io/age"
 	"filippo.io/age/agessh"
 	"filippo.io/age/armor"
+	"filippo.io/age/internal/format"
 	"filippo.io/age/internal/term"
 	"filippo.io/age/plugin"
 )
@@ -65,8 +66,8 @@ identity file symmetrically, instead or in addition to normal recipients.
 
 Example:
     $ age-keygen -o key.txt
-    Public key: age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p
-    $ tar cvz ~/data | age -r age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p > data.tar.gz.age
+    Public key: age1pq167[... 1950 more characters ...]
+    $ tar cvz ~/data | age -r age1pq167[...] > data.tar.gz.age
     $ age --decrypt -i key.txt -o data.tar.gz data.tar.gz.age`
 
 // stdinInUse is used to ensure only one of input, recipients, or identities
@@ -277,6 +278,10 @@ func main() {
 				errorf("input and output file are the same: %q", name)
 			}
 		}
+		if fi, err := os.Stdin.Stat(); err == nil && outErr == nil &&
+			fi.Mode().IsRegular() && os.SameFile(fi, outFI) {
+			errorf("input and output file are the same: %q", name)
+		}
 		f := newLazyOpener(name)
 		defer func() {
 			if err := f.Close(); err != nil {
@@ -428,6 +433,7 @@ func encrypt(recipients []age.Recipient, in io.Reader, out io.Writer, withArmor 
 		}()
 		out = a
 	}
+	recipients = pqcRecipients(recipients)
 	w, err := age.Encrypt(out, recipients...)
 	if e := new(plugin.NotFoundError); errors.As(err, &e) {
 		errorWithHint(err.Error(),
@@ -436,6 +442,7 @@ func encrypt(recipients []age.Recipient, in io.Reader, out io.Writer, withArmor 
 	} else if err != nil {
 		errorf("%v", err)
 	}
+	pqcWarnRecipients(recipients)
 	if _, err := io.Copy(w, in); err != nil {
 		errorf("%v", err)
 	}
@@ -510,6 +517,13 @@ func decrypt(identities []age.Identity, in io.Reader, out io.Writer) {
 		in = rr
 	}
 
+	// Parse the header to check the recipient types, keeping what was read
+	// to replay it for Decrypt, which reports any parsing errors.
+	parsed := &bytes.Buffer{}
+	hdr, _, _ := format.Parse(io.TeeReader(in, parsed))
+	pqcCheckHeader(hdr)
+	in = io.MultiReader(parsed, in)
+
 	r, err := age.Decrypt(in, identities...)
 	if e := new(plugin.NotFoundError); errors.As(err, &e) {
 		errorWithHint(err.Error(),
@@ -522,6 +536,7 @@ func decrypt(identities []age.Identity, in io.Reader, out io.Writer) {
 	} else if err != nil {
 		errorf("%v", err)
 	}
+	pqcWarnHeader(hdr)
 	if _, err := io.Copy(out, r); err != nil {
 		errorf("%v", err)
 	}
